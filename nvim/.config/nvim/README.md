@@ -206,6 +206,21 @@ this it gives no suggestions until the first `:w`. For a new module to see
 the rest of the game's functions and variables, add its `#include` line to
 the cart.
 
+**A known bug in the server, and the guards against it.** If a function's
+`(` has no `)` anywhere after it in the file, the server's parser loops
+forever: it stops answering and runs one CPU core flat out. Typing
+`function name(` at the bottom of a file is enough. Until that is fixed
+upstream, `lua/config/pico8.lua` does three things:
+
+- In PICO-8 code, typing `(` inserts `()` with the cursor between, and
+  typing `)` steps over one that is already there.
+- Every 10 seconds the server is asked a trivial question. If the previous
+  one is still unanswered, the server is stopped and a warning appears. Fix
+  the unclosed `(`, then run `:e` to start it again.
+- The server is always stopped when Neovim exits.
+
+`:Pico8Restart` stops and restarts the server by hand.
+
 A file's status is decided when it is first opened. If you add a cart to a
 folder while its `.lua` files are already open, reopen them (`:e`).
 
