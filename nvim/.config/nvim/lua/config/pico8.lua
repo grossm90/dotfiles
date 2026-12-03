@@ -126,6 +126,76 @@ function M.setup_paren_pairing()
     })
 end
 
+-- Looks for what sets off the server bug: a function whose "(" has no ")"
+-- anywhere after it. Returns the line number, or nil. It reads the raw text,
+-- so a ")" in a later comment or string can hide a real case, and a
+-- "function f(" inside a comment can be reported by mistake.
+function M.unclosed_function_paren(bufnr)
+    local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n")
+    local last_paren
+    local from = 1
+    while true do
+        local _, paren = text:find("%f[%w_]function%f[^%w_][%s%w_%.:]*%(", from)
+        if not paren then
+            break
+        end
+        last_paren = paren
+        from = paren + 1
+    end
+    -- If any function's ( is unclosed, the last one's is too.
+    if last_paren and not text:find(")", last_paren + 1, true) then
+        local _, newlines = text:sub(1, last_paren):gsub("\n", "")
+        return newlines + 1
+    end
+    return nil
+end
+
+-- Every open buffer that is PICO-8 code.
+local function cart_buffers()
+    local bufs = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == "" and M.is_cart_buffer(buf) then
+            table.insert(bufs, buf)
+        end
+    end
+    return bufs
+end
+
+-- "player.lua, line 12" for the first open PICO-8 buffer with the trigger.
+local function find_trigger()
+    for _, buf in ipairs(cart_buffers()) do
+        local line = M.unclosed_function_paren(buf)
+        if line then
+            return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buf), ":t") .. ", line " .. line
+        end
+    end
+    return nil
+end
+
+-- Starts the PICO-8 server for every open PICO-8 buffer. It runs only
+-- Neovim's own "attach the enabled servers" step, so unlike :e it works on a
+-- file with unsaved changes. Returns how many buffers still need a save
+-- (only on an older Neovim where that step cannot be called directly).
+local function start_servers()
+    local need_save = 0
+    for _, buf in ipairs(cart_buffers()) do
+        local ok = pcall(vim.api.nvim_exec_autocmds, "FileType", {
+            group = "nvim.lsp.enable",
+            buffer = buf,
+        })
+        if not ok then
+            if vim.bo[buf].modified then
+                need_save = need_save + 1
+            else
+                vim.api.nvim_buf_call(buf, function()
+                    vim.cmd("edit")
+                end)
+            end
+        end
+    end
+    return need_save
+end
+
 -- Safeguard 2: notice a stuck server and stop it, so it cannot run the
 -- CPU and battery down for hours.
 function M.setup_watchdog()
@@ -137,9 +207,13 @@ function M.setup_watchdog()
         pcall(function()
             client:stop(true)
         end)
+        local where = find_trigger()
+        local cause = where and ("Likely cause: the function at " .. where .. " has a ( with no ) after it.")
+            or "Usual cause: a function's ( with no ) after it."
         vim.notify(
             "The PICO-8 language server got stuck and was stopped.\n"
-                .. "Usual cause: a function's ( with no ) after it. Fix that, then run :e to restart it.",
+                .. cause
+                .. "\nFix that, then run :Pico8Restart.",
             vim.log.levels.WARN
         )
     end
@@ -186,17 +260,46 @@ function M.setup_watchdog()
         end,
     })
 
-    vim.api.nvim_create_user_command("Pico8Restart", function()
+    -- :Pico8Restart   stop the server if running, then start a fresh one
+    -- :Pico8Restart!  the same, even if an unclosed ( would hang it again
+    vim.api.nvim_create_user_command("Pico8Restart", function(opts)
+        if not opts.bang then
+            local where = find_trigger()
+            if where then
+                vim.notify(
+                    "Not restarting: the function at " .. where .. " has a ( with no ) after it,\n"
+                        .. "so the server would get stuck again. Fix it, or use :Pico8Restart! to start anyway.",
+                    vim.log.levels.WARN
+                )
+                return
+            end
+        end
+
         for _, client in ipairs(vim.lsp.get_clients({ name = "pico8_ls" })) do
             waiting_since[client.id] = nil
             pcall(function()
                 client:stop(true)
             end)
         end
-        vim.defer_fn(function()
-            vim.cmd("silent! edit")
-        end, 500)
-    end, { desc = "Stop the PICO-8 language server and start a fresh one" })
+
+        -- Wait (up to 2 s) for the old server to exit, then start a new one.
+        local give_up_at = vim.uv.now() + 2000
+        local function start_when_clear()
+            if #vim.lsp.get_clients({ name = "pico8_ls" }) > 0 and vim.uv.now() < give_up_at then
+                vim.defer_fn(start_when_clear, 100)
+                return
+            end
+            local need_save = start_servers()
+            if need_save > 0 then
+                vim.notify("Save the file (:w), then run :Pico8Restart again.", vim.log.levels.WARN)
+            elseif #cart_buffers() == 0 then
+                vim.notify("No PICO-8 file is open, so there is nothing to start.", vim.log.levels.INFO)
+            else
+                vim.notify("PICO-8 language server restarted.", vim.log.levels.INFO)
+            end
+        end
+        vim.defer_fn(start_when_clear, 100)
+    end, { bang = true, desc = "Stop the PICO-8 language server and start a fresh one" })
 end
 
 return M
