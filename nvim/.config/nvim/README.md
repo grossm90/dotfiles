@@ -215,11 +215,16 @@ upstream, `lua/config/pico8.lua` does three things:
 - In PICO-8 code, typing `(` inserts `()` with the cursor between, and
   typing `)` steps over one that is already there.
 - Every 10 seconds the server is asked a trivial question. If the previous
-  one is still unanswered, the server is stopped and a warning appears. Fix
-  the unclosed `(`, then run `:e` to start it again.
+  one is still unanswered, the server is stopped and a warning appears,
+  naming the file and line it suspects. Fix the unclosed `(`, then run
+  `:Pico8Restart`.
 - The server is always stopped when Neovim exits.
 
-`:Pico8Restart` stops and restarts the server by hand.
+`:Pico8Restart` stops the server if it is running and starts a fresh one. It
+works with unsaved changes. If an open PICO-8 file still has a function with
+an unclosed `(`, it refuses and names the line, because the new server would
+get stuck at once; `:Pico8Restart!` starts it anyway. The check reads the raw
+text, so a `)` in a later comment can fool it.
 
 A file's status is decided when it is first opened. If you add a cart to a
 folder while its `.lua` files are already open, reopen them (`:e`).
