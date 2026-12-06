@@ -60,6 +60,7 @@ poppler
 python-pypdf
 python-reportlab
 qt6-wayland
+rebuild-detector
 reflector
 ripgrep
 rsync
